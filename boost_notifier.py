@@ -1,26 +1,13 @@
 #!/usr/bin/env python3
 """
-Boost Notifier : te prévient quand un boost apparaît sur Winamax, Betclic ou Unibet.
-
-Installation :
-    pip install playwright requests
-    playwright install chromium
-
-Notifications sur téléphone :
-    1. Installe l'appli "ntfy" (iOS / Android)
-    2. Abonne-toi à un topic secret (ex : boosts-jean-84921)
-    3. Mets le même nom dans NTFY_TOPIC ci-dessous
-
-Lancement :
-    python boost_notifier.py            # tourne en boucle
-    python boost_notifier.py --once     # un seul passage (pour cron)
-    python boost_notifier.py --debug    # affiche ce qui est détecté, sans notifier
+Boost Notifier (version boucle pour GitHub Actions).
+Reste actif pendant --duration minutes et scanne toutes les CHECK_EVERY_MINUTES.
 """
 
 import argparse
 import hashlib
-import os
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -29,10 +16,9 @@ import requests
 from playwright.sync_api import sync_playwright
 
 # ------------------------- CONFIGURATION -------------------------
-NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "boosts-CHANGE-MOI")  # lu depuis les Secrets GitHub
-CHECK_EVERY_MINUTES = 5
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "boosts-CHANGE-MOI")
+CHECK_EVERY_MINUTES = float(os.environ.get("CHECK_EVERY_MINUTES", "2"))
 
-# Pages à surveiller : ajuste les URLs vers les pages "Boosts" / "Promos" si besoin
 SITES = {
     "Winamax": "https://www.winamax.fr/paris-sportifs",
     "Betclic": "https://www.betclic.fr/",
@@ -40,8 +26,8 @@ SITES = {
 }
 
 KEYWORDS = re.compile(r"\b(boost|boosté|boostée|super\s*cote|cote\s*boost)", re.I)
-IGNORE = re.compile(r"^(boosts?|mes boosts?|promotions?)$", re.I)  # simples libellés de menu
-MIN_LEN, MAX_LEN = 15, 400            # filtre le bruit (menus, gros blocs de page)
+IGNORE = re.compile(r"^(boosts?|mes boosts?|promotions?)$", re.I)
+MIN_LEN, MAX_LEN = 15, 400
 SEEN_FILE = Path("seen_boosts.json")
 # ------------------------------------------------------------------
 
@@ -64,6 +50,10 @@ JS_EXTRACT = """
 """
 
 
+def log(msg):
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
 def load_seen():
     try:
         return set(json.loads(SEEN_FILE.read_text()))
@@ -78,7 +68,7 @@ def save_seen(seen):
 def notify(site, text, url, debug=False):
     title = f"Boost {site}"
     if debug:
-        print(f"[DEBUG] {title} : {text}")
+        log(f"[DEBUG] {title} : {text}")
         return
     try:
         requests.post(
@@ -88,7 +78,7 @@ def notify(site, text, url, debug=False):
             timeout=15,
         )
     except requests.RequestException as e:
-        print(f"Erreur d'envoi de notification : {e}")
+        log(f"Erreur d'envoi de notification : {e}")
 
 
 def accept_cookies(page):
@@ -100,10 +90,10 @@ def accept_cookies(page):
             continue
 
 
-def scan_site(page, name, url):
+def scan_site(page, url):
     page.goto(url, wait_until="domcontentloaded", timeout=45000)
     accept_cookies(page)
-    page.wait_for_timeout(4000)  # laisse les sites (SPA) charger leurs contenus
+    page.wait_for_timeout(3000)
     texts = page.evaluate(JS_EXTRACT, KEYWORDS.pattern)
     return [t for t in texts if MIN_LEN <= len(t) <= MAX_LEN and not IGNORE.match(t)]
 
@@ -115,13 +105,17 @@ def run_once(browser, seen, debug=False):
             "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"))
         page = context.new_page()
         try:
-            for text in scan_site(page, name, url):
+            found = scan_site(page, url)
+            new = 0
+            for text in found:
                 key = hashlib.sha1(f"{name}:{text}".encode()).hexdigest()
                 if key not in seen:
                     seen.add(key)
+                    new += 1
                     notify(name, text, url, debug)
+            log(f"{name} : page chargee, {len(found)} boost(s) vu(s), {new} nouveau(x)")
         except Exception as e:
-            print(f"[{name}] erreur : {e}")
+            log(f"{name} : erreur ({str(e)[:120]})")
         finally:
             context.close()
     save_seen(seen)
@@ -129,20 +123,31 @@ def run_once(browser, seen, debug=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--once", action="store_true")
-    ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--once", action="store_true", help="un seul passage")
+    ap.add_argument("--debug", action="store_true", help="n'envoie pas de notif")
+    ap.add_argument("--duration", type=float, default=0,
+                    help="duree de la boucle en minutes (0 = infini)")
     args = ap.parse_args()
 
     seen = load_seen() if not args.debug else set()
+    deadline = time.time() + args.duration * 60 if args.duration else None
+
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=not args.debug)
         while True:
-            print(time.strftime("%H:%M:%S"), "scan en cours...")
-            run_once(browser, seen, args.debug)
+            start = time.time()
+            try:
+                run_once(browser, seen, args.debug)
+            except Exception as e:
+                log(f"Erreur pendant le scan : {e}")
             if args.once or args.debug:
                 break
-            time.sleep(CHECK_EVERY_MINUTES * 60)
+            wait = CHECK_EVERY_MINUTES * 60 - (time.time() - start)
+            if deadline and time.time() + max(wait, 0) >= deadline:
+                break
+            time.sleep(max(wait, 5))
         browser.close()
+    log("Fin du passage.")
 
 
 if __name__ == "__main__":
