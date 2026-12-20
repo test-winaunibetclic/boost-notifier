@@ -2,7 +2,7 @@ name: Scan des boosts
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # toutes les 10 minutes
+    - cron: "*/5 * * * *"   # toutes les 10 minutes
   workflow_dispatch:          # permet de lancer à la main
 
 permissions:
