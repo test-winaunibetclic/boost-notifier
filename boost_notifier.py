@@ -19,6 +19,8 @@ from playwright.sync_api import sync_playwright
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "boosts-CHANGE-MOI")
 CHECK_EVERY_MINUTES = float(os.environ.get("CHECK_EVERY_MINUTES", "2"))
 
+# Pour surveiller une page en plus (ex : rubrique "Cotes boostées"), ajoute une ligne :
+#     "Winamax cotes boostees": "https://...",
 SITES = {
     "Winamax": "https://www.winamax.fr/paris-sportifs",
     "Betclic": "https://www.betclic.fr/",
@@ -26,7 +28,7 @@ SITES = {
 }
 
 KEYWORDS = re.compile(r"\b(boost|boosté|boostée|super\s*cote|cote\s*boost)", re.I)
-IGNORE = re.compile(r"^(boosts?|mes boosts?|promotions?)$", re.I)
+IGNORE = re.compile(r"^(mes |super )?(cotes? )?(boost\w*|promotions?)$", re.I)
 MIN_LEN, MAX_LEN = 15, 400
 SEEN_FILE = Path("seen_boosts.json")
 # ------------------------------------------------------------------
@@ -93,7 +95,10 @@ def accept_cookies(page):
 def scan_site(page, url):
     page.goto(url, wait_until="domcontentloaded", timeout=45000)
     accept_cookies(page)
-    page.wait_for_timeout(3000)
+    page.wait_for_timeout(4000)
+    for _ in range(4):  # fait defiler la page pour charger les rubriques differees
+        page.evaluate("window.scrollBy(0, document.body.scrollHeight / 3)")
+        page.wait_for_timeout(1200)
     texts = page.evaluate(JS_EXTRACT, KEYWORDS.pattern)
     return [t for t in texts if MIN_LEN <= len(t) <= MAX_LEN and not IGNORE.match(t)]
 
